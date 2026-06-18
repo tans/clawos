@@ -1,6 +1,6 @@
-# buytoken - Token 充值码购买小站
+# buytoken - 兑换码购买小站
 
-基于 OnePay 收银台 + NewAPI 兑换码实现的充值码销售系统。
+基于 OnePay 收银台 + NewAPI 兑换码实现的兑换码销售系统。
 
 ## 访问地址
 
@@ -21,7 +21,8 @@
               ├─ 未支付 → 继续轮询
               └─ 已支付 → GET /api/order/:orderId
                          ├─→ 确认订单已支付
-                         └─→ 从 NewAPI 取兑换码 ──→ 展示给用户
+                         ├─→ 从 NewAPI 取现有兑换码
+                         └─→ 无库存时自动创建一张新兑换码 ──→ 展示给用户
 ```
 
 ## 服务信息
@@ -88,7 +89,11 @@ ssh -i ssh/id_ed25519_1panel root@clawos.cc "pm2 logs buytoken --lines 50"
 | `NODE_ENV` | `production` | 生产模式 |
 | `BASE_URL` | `https://buytoken.clawos.cc` | 访问基础 URL |
 | `ONEPAY_NOTIFY_URL` | `https://buytoken.clawos.cc/api/notify` | OnePay 回调 |
-| `NEWAPI_ACCESS_TOKEN` | `Fnzzd8OghB74fPugHFUXZ57aFYxXb+AW` | NewAPI 令牌 |
+| `NEWAPI_ACCESS_TOKEN` | 在 `.env` 中配置 | NewAPI 令牌 |
+| `NEWAPI_USER_ID` | `1` | NewAPI 用户 ID |
+| `BUYTOKEN_DATA_FILE` | `./data/orders.json` | 订单与兑换码分配持久化文件 |
+| `BUYTOKEN_PRODUCT_RULES` | 可选 JSON | 当上游兑换码名称或 quota 与商品面值不一致时的映射规则 |
+| `BUYTOKEN_PRODUCT_CREATE_RULES` | 可选 JSON | 当上游没有匹配库存时，按商品 ID 自动创建新兑换码 |
 
 ## API 接口
 
@@ -117,6 +122,32 @@ ssh -i ssh/id_ed25519_1panel root@clawos.cc "pm2 logs buytoken --lines 50"
 - Base URL：`https://token.minapp.xin`
 - 接口：`GET /api/redemption/`
 - 鉴权：`Authorization: Bearer <access_token>`
+- 用户头：`New-Api-User: <user_id>`
+- 说明：服务端会按商品面额筛选兑换码；若没有匹配库存且已配置创建规则，则自动创建一张新兑换码，并把订单与兑换码分配结果持久化到 `BUYTOKEN_DATA_FILE`
+
+### 上游映射规则
+
+如果 NewAPI 返回的 `name` 或 `quota` 不是站内商品面值，可以在 `.env` 中配置：
+
+```env
+BUYTOKEN_PRODUCT_RULES={"token-100":{"names":["杰哥会员体验卡"],"rawQuotas":[50000000]}}
+```
+
+规则按商品 ID 生效，支持：
+- `names`: 上游兑换码名称列表
+- `rawQuotas`: 上游原始 `quota` 列表
+
+### 自动创建规则
+
+如果你不想手工补库存，可以在 `.env` 中配置：
+
+```env
+BUYTOKEN_PRODUCT_CREATE_RULES={"token-0.1":{"name":"0.1元 兑换码","rawQuota":50000},"token-10":{"name":"10元 兑换码","rawQuota":5000000},"token-30":{"name":"30元 兑换码","rawQuota":15000000},"token-50":{"name":"50元 兑换码","rawQuota":25000000},"token-100":{"name":"100元 兑换码","rawQuota":50000000},"token-500":{"name":"500元 兑换码","rawQuota":250000000}}
+```
+
+规则按商品 ID 生效，支持：
+- `name`: 创建到上游时使用的兑换码名称
+- `rawQuota`: 创建到上游时使用的原始 `quota`
 
 ## 产品配置
 

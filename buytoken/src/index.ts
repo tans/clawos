@@ -1,23 +1,93 @@
 /** @jsxImportSource hono/jsx */
 
 import { Hono } from "hono";
-import { listRedemptionCodes } from "./lib/newapi";
-import { createOrder, queryOrder } from "./lib/onepay";
-import { PRODUCTS, getProduct } from "./lib/products";
-
-const app = new Hono();
-
-const PORT = parseInt(process.env.PORT || "3003", 10);
-const BASE_URL = process.env.BASE_URL || `http://127.0.0.1:${PORT}`;
-const ONEPAY_NOTIFY_URL = process.env.ONEPAY_NOTIFY_URL || `${BASE_URL}/api/notify`;
+import { createRedemptionCodes, listRedemptionCodes, type RedemptionCode } from "./lib/newapi";
+import { OrderStore, type AssignedCode, type OrderRecord } from "./lib/order-store";
+import { createOrder, queryOrder, type OrderDetail } from "./lib/onepay";
+import {
+  PRODUCTS,
+  getProduct,
+  getProductByName,
+  getProductCreateRules,
+  getProductMatchRules,
+  matchesRedemptionValue,
+  type Product,
+  type ProductCreateRule,
+  type ProductMatchRule,
+} from "./lib/products";
 
 const LS_KEY = "buytoken_codes";
+const PUBLIC_BASE_URL = "https://buytoken.clawos.cc";
 
-// ============================================================
-// 页面渲染
-// ============================================================
+interface AppConfig {
+  port: number;
+  baseUrl: string;
+  onePayNotifyUrl: string;
+  dataFile: string;
+}
 
-function renderShell({ title }: { title: string }) {
+interface AppDependencies {
+  createOrder: typeof createOrder;
+  queryOrder: typeof queryOrder;
+  listRedemptionCodes: typeof listRedemptionCodes;
+  createRedemptionCodes: typeof createRedemptionCodes;
+  orderStore: OrderStore;
+  config: AppConfig;
+}
+
+type ClaimCodeResult =
+  | {
+      ok: true;
+      assignment: AssignedCode;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      retryable: boolean;
+    };
+
+let assignmentQueue = Promise.resolve();
+
+function isTestProductsRequest(url: URL): boolean {
+  return url.searchParams.get("test") === "1";
+}
+
+function getVisibleProducts(showTestProducts: boolean): Product[] {
+  return showTestProducts ? PRODUCTS : PRODUCTS.filter((product) => product.id !== "token-0.1");
+}
+
+function withAssignmentLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = assignmentQueue.then(fn, fn);
+  assignmentQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function getAppConfig(): AppConfig {
+  const port = parseInt(process.env.PORT || "3003", 10);
+  const fallbackBaseUrl = process.env.NODE_ENV === "production" ? PUBLIC_BASE_URL : `http://127.0.0.1:${port}`;
+  const baseUrl = (process.env.BASE_URL?.trim() || fallbackBaseUrl).replace(/\/+$/, "");
+  return {
+    port,
+    baseUrl,
+    onePayNotifyUrl: process.env.ONEPAY_NOTIFY_URL?.trim() || `${baseUrl}/api/notify`,
+    dataFile: process.env.BUYTOKEN_DATA_FILE?.trim() || "./data/orders.json",
+  };
+}
+
+function createDefaultDependencies(): AppDependencies {
+  const config = getAppConfig();
+  return {
+    createOrder,
+    queryOrder,
+    listRedemptionCodes,
+    createRedemptionCodes,
+    orderStore: new OrderStore(config.dataFile),
+    config,
+  };
+}
+
+function renderShell({ title, products }: { title: string; products: Product[] }) {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -51,22 +121,16 @@ function renderShell({ title }: { title: string }) {
     .code-info { flex: 1; min-width: 0; }
     .code-name { font-size: 15px; font-weight: 600; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .code-meta { font-size: 13px; color: #999; }
-    .code-value { font-size: 20px; font-weight: 700; color: #e55a00; white-space: nowrap; }
-    .code-value span { font-size: 12px; font-weight: 400; color: #999; }
     .copy-btn { background: #f5f5f5; border: 1px solid #ddd; padding: 7px 16px; border-radius: 6px; cursor: pointer; font-size: 13px; white-space: nowrap; }
     .copy-btn:hover { background: #eee; }
     .copy-btn.copied { background: #d4edda; border-color: #c3e6cb; color: #155724; }
-    .result-card { background: white; border-radius: 12px; padding: 32px; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,0.08); margin-top: 24px; }
-    .result-code { background: #f7f7f7; font-size: 22px; font-weight: 700; letter-spacing: 3px; padding: 16px 24px; border-radius: 8px; margin: 16px 0; word-break: break-all; }
-    .result-meta { font-size: 14px; color: #999; margin-bottom: 20px; }
-    .result-btn { background: #e55a00; color: white; padding: 10px 24px; border-radius: 8px; text-decoration: none; font-size: 14px; display: inline-block; }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="header">
-      <h1>🎫 Token 充值码购买</h1>
-      <p class="subtitle">购买充值码，永久有效，支持 ClawOS Token 账户充值</p>
+      <h1>🎫 兑换码购买</h1>
+      <p class="subtitle">购买兑换码，永久有效，支持 token.minapp.xin 账户充值</p>
     </div>
 
     <div class="tab-bar">
@@ -76,7 +140,7 @@ function renderShell({ title }: { title: string }) {
 
     <div id="tab-buy" class="tab-content">
       <div class="products">
-        ${PRODUCTS.map((p) => `
+        ${products.map((p) => `
           <div class="product">
             <div class="product-name">${p.name}</div>
             <div class="product-desc">${p.description}</div>
@@ -89,13 +153,14 @@ function renderShell({ title }: { title: string }) {
         <h3>💡 使用说明</h3>
         <ul>
           <li>支付成功后，兑换码自动存入「我的兑换码」</li>
-          <li>复制兑换码，前往 ClawOS Token 账户充值</li>
+          <li>复制兑换码，前往 token.minapp.xin 账户充值</li>
           <li>兑换码永久有效，不限次数使用</li>
+          <li>遇到问题联系客服 tianshe00</li>
         </ul>
       </div>
     </div>
 
-    <div id="tab-my" class="tab-content">
+    <div id="tab-my" class="tab-content" style="display:none">
       <div id="my-codes-list"></div>
     </div>
   </div>
@@ -129,14 +194,13 @@ function renderShell({ title }: { title: string }) {
           btn.textContent = '立即购买';
           btn.disabled = false;
         }
-      } catch (e) {
+      } catch {
         alert('网络错误，请重试');
         btn.textContent = '立即购买';
         btn.disabled = false;
       }
     }
 
-    // ---- My Codes ----
     function getCodes() {
       try { return JSON.parse(localStorage.getItem(LS_KEY) || '[]'); }
       catch { return []; }
@@ -153,7 +217,10 @@ function renderShell({ title }: { title: string }) {
       navigator.clipboard.writeText(code).then(() => {
         btn.textContent = '已复制 ✓';
         btn.classList.add('copied');
-        setTimeout(() => { btn.textContent = '复制'; btn.classList.remove('copied'); }, 2000);
+        setTimeout(() => {
+          btn.textContent = '复制';
+          btn.classList.remove('copied');
+        }, 2000);
       });
     }
 
@@ -175,7 +242,6 @@ function renderShell({ title }: { title: string }) {
       \`).join('');
     }
 
-    // ---- Auto-save from URL (after payment) ----
     (function autoSaveFromUrl() {
       const params = new URLSearchParams(window.location.search);
       const saved = params.get('saved');
@@ -186,14 +252,12 @@ function renderShell({ title }: { title: string }) {
         } catch {}
       }
     })();
+
+    showTab('buy');
   </script>
 </body>
 </html>`;
 }
-
-// ============================================================
-// 成功页（支付完成后轮询领取码）
-// ============================================================
 
 function renderSuccessPage({ orderId, productName }: { orderId: string; productName: string }) {
   return `<!DOCTYPE html>
@@ -207,7 +271,7 @@ function renderSuccessPage({ orderId, productName }: { orderId: string; productN
     body { font-family: -apple-system, sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; background:#f5f5f5; }
     .box { background:white; border-radius:16px; padding:48px; text-align:center; box-shadow:0 4px 16px rgba(0,0,0,0.1); max-width:420px; width:90%; }
     h2 { margin-bottom:12px; }
-    p { color:#666; margin-bottom:24px; }
+    p { color:#666; margin-bottom:24px; line-height: 1.6; }
     .spinner { width:40px; height:40px; border:4px solid #e55a00; border-top-color:transparent; border-radius:50%; animation:spin 1s linear infinite; margin:0 auto 24px; }
     @keyframes spin { to{transform:rotate(360deg)} }
     .result-card { margin-top:24px; text-align:left; }
@@ -215,6 +279,7 @@ function renderSuccessPage({ orderId, productName }: { orderId: string; productN
     .result-code { background:#f7f7f7; font-size:18px; font-weight:700; letter-spacing:2px; padding:14px; border-radius:8px; word-break:break-all; margin:8px 0 12px; }
     .result-meta { font-size:13px; color:#999; margin-bottom:20px; }
     .result-btn { display:inline-block; background:#e55a00; color:white; padding:10px 24px; border-radius:8px; text-decoration:none; font-size:14px; }
+    .error { color:#c00; }
   </style>
 </head>
 <body>
@@ -222,7 +287,7 @@ function renderSuccessPage({ orderId, productName }: { orderId: string; productN
     <div id="loading">
       <div class="spinner"></div>
       <h2>支付完成后自动显示兑换码</h2>
-      <p>请在收银台完成支付，页面将自动更新</p>
+      <p id="loading-text">请在收银台完成支付，页面将自动更新</p>
     </div>
     <div id="result" style="display:none"></div>
   </div>
@@ -230,6 +295,13 @@ function renderSuccessPage({ orderId, productName }: { orderId: string; productN
     const LS_KEY = "${LS_KEY}";
     const orderId = ${JSON.stringify(orderId)};
     const productName = ${JSON.stringify(productName)};
+    let finished = false;
+    let orderAttempts = 0;
+
+    function setLoadingText(text) {
+      const el = document.getElementById('loading-text');
+      if (el) el.textContent = text;
+    }
 
     function saveCode(code, name, value) {
       try {
@@ -241,29 +313,65 @@ function renderSuccessPage({ orderId, productName }: { orderId: string; productN
       } catch {}
     }
 
+    function showError(message) {
+      finished = true;
+      document.getElementById('loading').style.display = 'none';
+      const d = document.getElementById('result');
+      d.style.display = 'block';
+      d.innerHTML = '<p class="error">' + message + '</p>';
+    }
+
+    function showCode(order) {
+      finished = true;
+      saveCode(order.code, order.name || productName, order.value || 0);
+      document.getElementById('loading').style.display = 'none';
+      const d = document.getElementById('result');
+      d.style.display = 'block';
+      d.innerHTML = \`
+        <div class="result-card">
+          <h3>✅ 支付成功！</h3>
+          <div class="result-code">\${order.code}</div>
+          <div class="result-meta">面值 ¥\${order.value || ''}｜永久有效</div>
+          <a class="result-btn" href="https://token.minapp.xin">去 token.minapp.xin 充值 →</a>
+        </div>
+      \`;
+    }
+
+    async function fetchOrder() {
+      if (finished) return;
+      setLoadingText('支付已确认，正在分配兑换码...');
+      try {
+        const r = await fetch('/api/order/' + orderId);
+        const order = await r.json();
+        if (order.ok && order.code) {
+          showCode(order);
+          return;
+        }
+
+        if (order.retryable === true && orderAttempts < 30) {
+          orderAttempts += 1;
+          setTimeout(fetchOrder, 2000);
+          return;
+        }
+
+        showError(order.error || '获取兑换码失败，请联系客服');
+      } catch {
+        if (orderAttempts < 30) {
+          orderAttempts += 1;
+          setTimeout(fetchOrder, 2000);
+          return;
+        }
+        showError('获取兑换码失败，请联系客服');
+      }
+    }
+
     async function check() {
+      if (finished) return;
       try {
         const res = await fetch('/api/check/' + orderId);
         const data = await res.json();
-        if (data.status === 'paid') {
-          const r = await fetch('/api/order/' + orderId);
-          const order = await r.json();
-          document.getElementById('loading').style.display = 'none';
-          const d = document.getElementById('result');
-          d.style.display = 'block';
-          if (order.code) {
-            saveCode(order.code, order.name || productName, order.value || 0);
-            d.innerHTML = \`
-              <div class="result-card">
-                <h3>✅ 支付成功！</h3>
-                <div class="result-code">\${order.code}</div>
-                <div class="result-meta">面值 ¥\${order.value || ''}｜永久有效</div>
-                <a class="result-btn" href="/">去充值 ClawOS Token →</a>
-              </div>
-            \`;
-          } else {
-            d.innerHTML = '<p style="color:#c00;">获取兑换码失败，请联系客服</p>';
-          }
+        if (data.paid === true || data.status === true || data.status === 'paid') {
+          await fetchOrder();
         } else {
           setTimeout(check, 2000);
         }
@@ -271,109 +379,317 @@ function renderSuccessPage({ orderId, productName }: { orderId: string; productN
         setTimeout(check, 2000);
       }
     }
+
     check();
   </script>
 </body>
 </html>`;
 }
 
-// ============================================================
-// API 路由
-// ============================================================
+function buildStoredOrder(orderId: string, product: Product): OrderRecord {
+  return {
+    orderId,
+    productId: product.id,
+    productName: product.name,
+    redemptionValue: product.redemptionValue,
+    priceCents: product.priceCents,
+    createdAt: new Date().toISOString(),
+  };
+}
 
-app.get("/health", (c) => c.json({ ok: true, service: "buytoken" }));
-
-app.get("/api/products", (c) => c.json({ ok: true, items: PRODUCTS }));
-
-app.post("/api/create-order", async (c) => {
-  const { productId } = await c.req.json().catch(() => ({}));
-
-  const product = getProduct(productId);
-  if (!product) {
-    return c.json({ ok: false, error: "产品不存在" }, 400);
+function ensureStoredOrder(
+  orderId: string,
+  order: OrderDetail | null,
+  orderStore: OrderStore,
+): OrderRecord | null {
+  const existing = orderStore.getOrder(orderId);
+  if (existing) {
+    return existing;
   }
 
-  const outTradeNo = `bt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const redirectUrl = `${BASE_URL}/success?orderId=${outTradeNo}&productName=${encodeURIComponent(product.name)}`;
+  if (!order?.title) {
+    return null;
+  }
 
-  const order = await createOrder({
-    fee: product.priceCents,
-    title: product.name,
-    outTradeNo,
-    redirectUrl,
-    notifyUrl: ONEPAY_NOTIFY_URL,
+  const product = getProductByName(order.title);
+  if (!product) {
+    return null;
+  }
+
+  return orderStore.upsertOrder(buildStoredOrder(orderId, product));
+}
+
+function pickMatchingCode(
+  codes: RedemptionCode[],
+  product: Product,
+  reservedCodes: Set<string>,
+): RedemptionCode | undefined {
+  const rules = getProductMatchRules();
+  const rule = rules[product.id];
+  return codes.find((code) => (
+    code.status === 1
+    && codeMatchesProduct(code, product, rule)
+    && !reservedCodes.has(code.code)
+  ));
+}
+
+function codeMatchesProduct(
+  code: RedemptionCode,
+  product: Product,
+  rule?: ProductMatchRule,
+): boolean {
+  const exactValueMatch = matchesRedemptionValue(code.quota, product.redemptionValue);
+  const exactNameMatch = code.name.trim() === product.name;
+  const configuredQuotaMatch = rule?.rawQuotas?.some((quota) => matchesRedemptionValue(code.quota, quota)) ?? false;
+  const configuredNameMatch = rule?.names?.some((name) => code.name.trim() === name) ?? false;
+
+  return exactValueMatch || exactNameMatch || configuredQuotaMatch || configuredNameMatch;
+}
+
+async function createCodeForProduct(
+  product: Product,
+  rule: ProductCreateRule | undefined,
+  deps: AppDependencies,
+): Promise<
+  | {
+      ok: true;
+      item: RedemptionCode;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+      retryable: boolean;
+    }
+> {
+  if (rule?.rawQuota === undefined) {
+    return {
+      ok: false,
+      status: 409,
+      error: "当前面额兑换码暂时缺货，请联系客服",
+      retryable: false,
+    };
+  }
+
+  const createResult = await deps.createRedemptionCodes({
+    name: rule.name ?? product.name,
+    quota: rule.rawQuota,
+    count: 1,
+  });
+  if (!createResult.ok) {
+    console.error("[newapi]", createResult.message);
+    return {
+      ok: false,
+      status: createResult.retryable ? 502 : 500,
+      error: createResult.retryable
+        ? "兑换码创建失败，请稍后重试"
+        : "兑换码服务配置错误，请联系管理员",
+      retryable: createResult.retryable,
+    };
+  }
+
+  const item = createResult.items[0];
+  if (!item) {
+    return {
+      ok: false,
+      status: 502,
+      error: "兑换码创建失败，请稍后重试",
+      retryable: true,
+    };
+  }
+
+  return {
+    ok: true,
+    item,
+  };
+}
+
+async function claimOrderCode(
+  orderId: string,
+  order: OrderDetail,
+  deps: AppDependencies,
+): Promise<ClaimCodeResult> {
+  return withAssignmentLock(async () => {
+    const storedOrder = ensureStoredOrder(orderId, order, deps.orderStore);
+    if (!storedOrder) {
+      return {
+        ok: false,
+        status: 500,
+        error: "订单信息不完整，无法匹配兑换码",
+        retryable: false,
+      };
+    }
+
+    if (storedOrder.assignedCode) {
+      return {
+        ok: true,
+        assignment: storedOrder.assignedCode,
+      };
+    }
+
+    const listResult = await deps.listRedemptionCodes();
+    if (!listResult.ok) {
+      console.error("[newapi]", listResult.message);
+      return {
+        ok: false,
+        status: listResult.retryable ? 502 : 500,
+        error: listResult.retryable
+          ? "兑换码服务暂时不可用，请稍后重试"
+          : "兑换码服务配置错误，请联系管理员",
+        retryable: listResult.retryable,
+      };
+    }
+
+    const product = getProduct(storedOrder.productId);
+    if (!product) {
+      return {
+        ok: false,
+        status: 500,
+        error: "商品配置不存在，无法分配兑换码",
+        retryable: false,
+      };
+    }
+
+    const createRules = getProductCreateRules();
+    const unused = pickMatchingCode(
+      listResult.items,
+      product,
+      deps.orderStore.listReservedCodes(),
+    );
+    let assignedCodeSource = unused;
+    if (!assignedCodeSource) {
+      const created = await createCodeForProduct(product, createRules[product.id], deps);
+      if (!created.ok) {
+        return created;
+      }
+      assignedCodeSource = created.item;
+    }
+
+    const assigned = deps.orderStore.assignCode(orderId, {
+      code: assignedCodeSource.code,
+      name: assignedCodeSource.name || storedOrder.productName,
+      value: storedOrder.redemptionValue,
+      redemptionId: assignedCodeSource.id,
+      assignedAt: new Date().toISOString(),
+    });
+
+    return {
+      ok: true,
+      assignment: assigned.assignedCode as AssignedCode,
+    };
+  });
+}
+
+export function createApp(overrides: Partial<AppDependencies> = {}) {
+  const defaults = createDefaultDependencies();
+  const deps: AppDependencies = {
+    ...defaults,
+    ...overrides,
+    config: overrides.config ?? defaults.config,
+    orderStore: overrides.orderStore ?? defaults.orderStore,
+  };
+
+  const app = new Hono();
+
+  app.get("/health", (c) => c.json({ ok: true, service: "buytoken" }));
+
+  app.get("/api/products", (c) => {
+    const products = getVisibleProducts(isTestProductsRequest(new URL(c.req.url)));
+    return c.json({ ok: true, items: products });
   });
 
-  if (!order) {
-    return c.json({ ok: false, error: "创建订单失败，请重试" }, 500);
-  }
+  app.post("/api/create-order", async (c) => {
+    const { productId } = await c.req.json().catch(() => ({}));
+    const product = getProduct(productId);
+    if (!product) {
+      return c.json({ ok: false, error: "产品不存在" }, 400);
+    }
 
-  return c.json({ ok: true, orderId: outTradeNo, paymentUrl: order.paymentUrl });
-});
+    const outTradeNo = `bt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    deps.orderStore.upsertOrder(buildStoredOrder(outTradeNo, product));
 
-app.get("/api/check/:orderId", async (c) => {
-  const { orderId } = c.req.param();
-  const order = await queryOrder(undefined, orderId);
-  if (order?.status === "paid") {
-    return c.json({ status: true });
-  }
-  return c.json({ status: false });
-});
+    const redirectUrl = `${deps.config.baseUrl}/success?orderId=${outTradeNo}&productName=${encodeURIComponent(product.name)}`;
+    const order = await deps.createOrder({
+      fee: product.priceCents,
+      title: product.name,
+      outTradeNo,
+      redirectUrl,
+      notifyUrl: deps.config.onePayNotifyUrl,
+    });
 
-app.get("/success", (c) => {
-  const orderId = c.req.query("orderId") || "";
-  const productName = c.req.query("productName") || "";
-  return c.html(renderSuccessPage({ orderId, productName }));
-});
+    if (!order) {
+      return c.json({ ok: false, error: "创建订单失败，请重试" }, 500);
+    }
 
-app.get("/api/order/:orderId", async (c) => {
-  const { orderId } = c.req.param();
+    return c.json({ ok: true, orderId: outTradeNo, paymentUrl: order.paymentUrl });
+  });
 
-  const order = await queryOrder(undefined, orderId);
-  if (!order || order.status !== "paid") {
-    return c.json({ ok: false, error: "订单未支付或不存在" }, 400);
-  }
+  app.get("/api/check/:orderId", async (c) => {
+    const { orderId } = c.req.param();
+    const order = await deps.queryOrder(undefined, orderId);
+    if (order?.status === "paid") {
+      return c.json({ ok: true, status: "paid", paid: true });
+    }
+    return c.json({ ok: true, status: "pending", paid: false });
+  });
 
-  const codes = await listRedemptionCodes();
-  if (!codes || codes.length === 0) {
-    return c.json({ ok: false, error: "暂无可用兑换码，请联系客服" }, 500);
-  }
+  app.get("/success", (c) => {
+    const orderId = c.req.query("orderId") || "";
+    const productName = c.req.query("productName") || "";
+    return c.html(renderSuccessPage({ orderId, productName }));
+  });
 
-  const unused = codes.find((c) => c.status === 1);
-  if (!unused) {
-    return c.json({ ok: false, error: "暂无可用兑换码，请联系客服" }, 500);
-  }
+  app.get("/api/order/:orderId", async (c) => {
+    const { orderId } = c.req.param();
+    const order = await deps.queryOrder(undefined, orderId);
+    if (!order || order.status !== "paid") {
+      return c.json({ ok: false, error: "订单未支付或不存在", retryable: false }, 400);
+    }
 
-  return c.json({ ok: true, code: unused.code, value: unused.quota, name: unused.name });
-});
+    const claim = await claimOrderCode(orderId, order, deps);
+    if (!claim.ok) {
+      return c.json({ ok: false, error: claim.error, retryable: claim.retryable }, claim.status);
+    }
 
-app.post("/api/notify", async (c) => {
-  try {
-    const body = await c.req.json();
-    console.log("[notify] OnePay callback:", JSON.stringify(body));
-    return c.json({ ok: true });
-  } catch {
-    return c.json({ ok: false, error: "解析失败" }, 400);
-  }
-});
+    return c.json({
+      ok: true,
+      code: claim.assignment.code,
+      value: claim.assignment.value,
+      name: claim.assignment.name,
+    });
+  });
 
-app.get("/*", async (c) => {
-  const path = c.req.path === "/" ? "/index.html" : c.req.path;
-  const file = Bun.file(`./public${path}`);
-  if (await file.exists()) {
-    return new Response(file);
-  }
-  return c.html(renderShell({ title: "Token 充值码购买" }));
-});
+  app.post("/api/notify", async (c) => {
+    try {
+      const body = await c.req.json();
+      console.log("[notify] OnePay callback:", JSON.stringify(body));
+      return c.json({ ok: true });
+    } catch {
+      return c.json({ ok: false, error: "解析失败" }, 400);
+    }
+  });
 
-// ============================================================
-// 启动
-// ============================================================
+  app.get("/*", async (c) => {
+    const path = c.req.path === "/" ? "/index.html" : c.req.path;
+    const file = Bun.file(`./public${path}`);
+    if (await file.exists()) {
+      return new Response(file);
+    }
+    const products = getVisibleProducts(isTestProductsRequest(new URL(c.req.url)));
+    return c.html(renderShell({ title: "兑换码购买", products }));
+  });
+
+  return app;
+}
+
+const app = createApp();
 
 if (import.meta.main) {
-  console.log(`[buytoken] starting on http://127.0.0.1:${PORT}`);
-  console.log(`[buytoken] base url: ${BASE_URL}`);
-  Bun.serve({ port: PORT, fetch: app.fetch });
+  const config = getAppConfig();
+  console.log(`[buytoken] starting on http://127.0.0.1:${config.port}`);
+  console.log(`[buytoken] base url: ${config.baseUrl}`);
+  console.log(`[buytoken] data file: ${config.dataFile}`);
+  Bun.serve({ port: config.port, fetch: app.fetch });
 }
 
 export { app };

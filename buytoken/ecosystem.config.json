@@ -2,12 +2,14 @@
   "apps": [
     {
       "name": "buytoken",
-      "cwd": "/root/buytoken",
+      "cwd": "/data/clawos/buytoken",
       "script": "/root/.bun/bin/bun",
       "args": "run src/index.ts",
       "env": {
         "PORT": 26450,
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "BASE_URL": "https://buytoken.clawos.cc",
+        "ONEPAY_NOTIFY_URL": "https://buytoken.clawos.cc/api/notify"
       },
       "autorestart": true,
       "watch": false,

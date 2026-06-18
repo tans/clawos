@@ -33,6 +33,13 @@ try {
   }
 } catch {}
 
+const NEWAPI_ACCESS_TOKEN = process.env.NEWAPI_ACCESS_TOKEN || clawosEnv.NEWAPI_ACCESS_TOKEN;
+const NEWAPI_USER_ID = process.env.NEWAPI_USER_ID || clawosEnv.NEWAPI_USER_ID || "1";
+
+if (!NEWAPI_ACCESS_TOKEN) {
+  throw new Error("NEWAPI_ACCESS_TOKEN is required. Set it in process.env or /data/clawos/.env before deploying.");
+}
+
 // --- SSH helpers ---
 const SSH_KEY = resolve(__dirname, "..", "ssh", "id_ed25519_1panel");
 
@@ -102,7 +109,9 @@ PORT=${PORT}
 NODE_ENV=production
 BASE_URL=${BASE_URL}
 ONEPAY_NOTIFY_URL=${BASE_URL}/api/notify
-NEWAPI_ACCESS_TOKEN=Fnzzd8OghB74fPugHFUXZ57aFYxXb+AW
+NEWAPI_ACCESS_TOKEN=${NEWAPI_ACCESS_TOKEN}
+NEWAPI_USER_ID=${NEWAPI_USER_ID}
+BUYTOKEN_DATA_FILE=/root/buytoken/data/orders.json
 ENVEOF
 
     echo "[5/5] Switch & PM2..."
