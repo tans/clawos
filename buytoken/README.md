@@ -160,3 +160,9 @@ BUYTOKEN_PRODUCT_CREATE_RULES={"token-0.1":{"name":"0.1元 兑换码","rawQuota"
 ```bash
 docker exec 1Panel-openresty-IZie certbot --nginx -d buytoken.clawos.cc
 ```
+
+## buytoken.minapp.xin 商品目录
+
+目标站由目标服务器上的 OpenResty 提供商品目录。支付与发码通过 [Issue #115](https://github.com/tans/clawos/issues/115) 跟踪。
+
+在仓库根目录运行 `bun buytoken/deploy/build-catalog.ts <输出目录>`，从现网重新生成商品页和商品 API 文件。将输出目录内的文件部署到目标服务器的 `/opt/1panel/apps/openresty/openresty/www/sites/buytoken.minapp.xin/index/`。站点配置见 `buytoken/deploy/buytoken.minapp.xin.conf`。证书由目标服务器的 acme.sh 续期，使用 HTTP 验证。
