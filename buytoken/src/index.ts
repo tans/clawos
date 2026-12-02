@@ -24,6 +24,7 @@ interface AppConfig {
   baseUrl: string;
   onePayNotifyUrl: string;
   dataFile: string;
+  createOnly?: boolean;
 }
 
 interface AppDependencies {
@@ -72,6 +73,7 @@ function getAppConfig(): AppConfig {
     baseUrl,
     onePayNotifyUrl: process.env.ONEPAY_NOTIFY_URL?.trim() || `${baseUrl}/api/notify`,
     dataFile: process.env.BUYTOKEN_DATA_FILE?.trim() || "./data/orders.json",
+    createOnly: process.env.BUYTOKEN_CREATE_ONLY === "1",
   };
 }
 
@@ -293,8 +295,8 @@ function renderSuccessPage({ orderId, productName }: { orderId: string; productN
   </div>
   <script>
     const LS_KEY = "${LS_KEY}";
-    const orderId = ${JSON.stringify(orderId)};
-    const productName = ${JSON.stringify(productName)};
+    const orderId = ${JSON.stringify(orderId).replaceAll("<", "\\u003c")};
+    const productName = ${JSON.stringify(productName).replaceAll("<", "\\u003c")};
     let finished = false;
     let orderAttempts = 0;
 
@@ -450,6 +452,7 @@ async function createCodeForProduct(
   product: Product,
   rule: ProductCreateRule | undefined,
   deps: AppDependencies,
+  orderId?: string,
 ): Promise<
   | {
       ok: true;
@@ -472,9 +475,10 @@ async function createCodeForProduct(
   }
 
   const createResult = await deps.createRedemptionCodes({
-    name: rule.name ?? product.name,
+    name: orderId ? `bm-${orderId.slice(3, 20)}` : rule.name ?? product.name,
     quota: rule.rawQuota,
     count: 1,
+    ...(orderId && { reuseExactName: true }),
   });
   if (!createResult.ok) {
     console.error("[newapi]", createResult.message);
@@ -510,12 +514,15 @@ async function claimOrderCode(
   deps: AppDependencies,
 ): Promise<ClaimCodeResult> {
   return withAssignmentLock(async () => {
-    const storedOrder = ensureStoredOrder(orderId, order, deps.orderStore);
-    if (!storedOrder) {
+    const storedOrder = deps.config.createOnly
+      ? deps.orderStore.getOrder(orderId)
+      : ensureStoredOrder(orderId, order, deps.orderStore);
+    if (!storedOrder || (deps.config.createOnly &&
+        (order.outTradeNo !== orderId || order.fee !== storedOrder.priceCents))) {
       return {
         ok: false,
-        status: 500,
-        error: "订单信息不完整，无法匹配兑换码",
+        status: deps.config.createOnly ? 400 : 500,
+        error: deps.config.createOnly ? "订单信息不符，无法分配兑换码" : "订单信息不完整，无法匹配兑换码",
         retryable: false,
       };
     }
@@ -524,19 +531,6 @@ async function claimOrderCode(
       return {
         ok: true,
         assignment: storedOrder.assignedCode,
-      };
-    }
-
-    const listResult = await deps.listRedemptionCodes();
-    if (!listResult.ok) {
-      console.error("[newapi]", listResult.message);
-      return {
-        ok: false,
-        status: listResult.retryable ? 502 : 500,
-        error: listResult.retryable
-          ? "兑换码服务暂时不可用，请稍后重试"
-          : "兑换码服务配置错误，请联系管理员",
-        retryable: listResult.retryable,
       };
     }
 
@@ -551,14 +545,30 @@ async function claimOrderCode(
     }
 
     const createRules = getProductCreateRules();
-    const unused = pickMatchingCode(
-      listResult.items,
-      product,
-      deps.orderStore.listReservedCodes(),
-    );
-    let assignedCodeSource = unused;
+    let assignedCodeSource: RedemptionCode | undefined;
+    if (!deps.config.createOnly) {
+      const listResult = await deps.listRedemptionCodes();
+      if (!listResult.ok) {
+        console.error("[newapi]", listResult.message);
+        return {
+          ok: false,
+          status: listResult.retryable ? 502 : 500,
+          error: listResult.retryable
+            ? "兑换码服务暂时不可用，请稍后重试"
+            : "兑换码服务配置错误，请联系管理员",
+          retryable: listResult.retryable,
+        };
+      }
+
+      assignedCodeSource = pickMatchingCode(listResult.items, product, deps.orderStore.listReservedCodes());
+    }
     if (!assignedCodeSource) {
-      const created = await createCodeForProduct(product, createRules[product.id], deps);
+      const created = await createCodeForProduct(
+        product,
+        createRules[product.id],
+        deps,
+        deps.config.createOnly ? orderId : undefined,
+      );
       if (!created.ok) {
         return created;
       }
@@ -605,7 +615,11 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
       return c.json({ ok: false, error: "产品不存在" }, 400);
     }
 
-    const outTradeNo = `bt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (deps.config.createOnly && !getProductCreateRules()[product.id]?.rawQuota) {
+      return c.json({ ok: false, error: "当前商品暂时无法购买" }, 503);
+    }
+
+    const outTradeNo = `bt_${crypto.randomUUID().replaceAll("-", "")}`;
     deps.orderStore.upsertOrder(buildStoredOrder(outTradeNo, product));
 
     const redirectUrl = `${deps.config.baseUrl}/success?orderId=${outTradeNo}&productName=${encodeURIComponent(product.name)}`;
@@ -626,6 +640,9 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.get("/api/check/:orderId", async (c) => {
     const { orderId } = c.req.param();
+    if (deps.config.createOnly && (!/^bt_[0-9a-f]{32}$/.test(orderId) || !deps.orderStore.getOrder(orderId))) {
+      return c.json({ ok: false, error: "订单不存在" }, 404);
+    }
     const order = await deps.queryOrder(undefined, orderId);
     if (order?.status === "paid") {
       return c.json({ ok: true, status: "paid", paid: true });
@@ -641,6 +658,9 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
 
   app.get("/api/order/:orderId", async (c) => {
     const { orderId } = c.req.param();
+    if (deps.config.createOnly && (!/^bt_[0-9a-f]{32}$/.test(orderId) || !deps.orderStore.getOrder(orderId))) {
+      return c.json({ ok: false, error: "订单不存在" }, 404);
+    }
     const order = await deps.queryOrder(undefined, orderId);
     if (!order || order.status !== "paid") {
       return c.json({ ok: false, error: "订单未支付或不存在", retryable: false }, 400);
@@ -670,6 +690,7 @@ export function createApp(overrides: Partial<AppDependencies> = {}) {
   });
 
   app.get("/*", async (c) => {
+    if (deps.config.createOnly && c.req.path !== "/") return c.notFound();
     const path = c.req.path === "/" ? "/index.html" : c.req.path;
     const file = Bun.file(`./public${path}`);
     if (await file.exists()) {
@@ -689,7 +710,7 @@ if (import.meta.main) {
   console.log(`[buytoken] starting on http://127.0.0.1:${config.port}`);
   console.log(`[buytoken] base url: ${config.baseUrl}`);
   console.log(`[buytoken] data file: ${config.dataFile}`);
-  Bun.serve({ port: config.port, fetch: app.fetch });
+  Bun.serve({ hostname: process.env.BUYTOKEN_HOST, port: config.port, fetch: app.fetch });
 }
 
 export { app };

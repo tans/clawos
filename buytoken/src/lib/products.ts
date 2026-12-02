@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 /**
  * 产品定义
  * 每个产品对应一种兑换码面额
@@ -22,7 +24,7 @@ export interface ProductCreateRule {
   rawQuota?: number;
 }
 
-export const PRODUCTS: Product[] = [
+const defaultProducts: Product[] = [
   {
     id: "token-0.1",
     name: "0.1元 兑换码",
@@ -72,6 +74,11 @@ export const PRODUCTS: Product[] = [
     stock: -1,
   },
 ];
+
+const catalogFile = process.env.BUYTOKEN_CATALOG_FILE;
+export const PRODUCTS: Product[] = catalogFile
+  ? JSON.parse(readFileSync(catalogFile, "utf8"))
+  : defaultProducts;
 
 export function getProduct(id: string): Product | undefined {
   return PRODUCTS.find((p) => p.id === id);

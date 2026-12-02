@@ -38,6 +38,7 @@ export interface CreateRedemptionCodesParams {
   name: string;
   quota: number;
   count: number;
+  reuseExactName?: boolean;
 }
 
 export type CreateRedemptionCodesResult = ListRedemptionCodesResult;
@@ -373,6 +374,13 @@ export async function createRedemptionCodes(
   params: CreateRedemptionCodesParams,
   fetchImpl: typeof fetch = fetch,
 ): Promise<CreateRedemptionCodesResult> {
+  if (params.reuseExactName) {
+    const existing = await searchRedemptionCodes(params.name, fetchImpl);
+    if (!existing.ok) return existing;
+    const match = existing.items.find((item) => item.name === params.name && item.quota === params.quota);
+    if (match) return { ok: true, items: [match] };
+  }
+
   const result = await requestNewApi(
     "/api/redemption/",
     {

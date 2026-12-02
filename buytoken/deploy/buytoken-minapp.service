@@ -1,0 +1,25 @@
+[Unit]
+Description=BuyToken shop on buytoken.minapp.xin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/data/buytoken-minapp/app
+EnvironmentFile=/data/buytoken-minapp/service.env
+Environment=NODE_ENV=production
+Environment=PORT=26450
+Environment=BASE_URL=https://buytoken.minapp.xin
+Environment=BUYTOKEN_HOST=127.0.0.1
+Environment=BUYTOKEN_CREATE_ONLY=1
+Environment=BUYTOKEN_CATALOG_FILE=/data/buytoken-minapp/app/deploy/minapp-products.json
+Environment=BUYTOKEN_DATA_FILE=/var/lib/buytoken-minapp/orders.json
+ExecStart=/usr/local/bin/bun /data/buytoken-minapp/app/src/index.ts
+DynamicUser=yes
+StateDirectory=buytoken-minapp
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

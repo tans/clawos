@@ -1,0 +1,58 @@
+[
+  {
+    "id": "token-0.1",
+    "name": "0.1元 兑换码",
+    "description": "可充值到 token.minapp.xin 账户，抵扣 API 调用费用。面额 0.1 元，永久有效。",
+    "priceCents": 10,
+    "redemptionValue": 0.1,
+    "stock": -1
+  },
+  {
+    "id": "token-20",
+    "name": "20元 兑换码",
+    "description": "可充值到 token.minapp.xin 账户，抵扣 API 调用费用。面额 20 元，永久有效。",
+    "priceCents": 2000,
+    "redemptionValue": 20,
+    "stock": -1
+  },
+  {
+    "id": "token-50",
+    "name": "50元 兑换码",
+    "description": "可充值到 token.minapp.xin 账户，抵扣 API 调用费用。面额 50 元，永久有效。",
+    "priceCents": 4800,
+    "redemptionValue": 50,
+    "stock": -1
+  },
+  {
+    "id": "token-100",
+    "name": "100元 兑换码",
+    "description": "可充值到 token.minapp.xin 账户，抵扣 API 调用费用。面额 100 元，永久有效。",
+    "priceCents": 9500,
+    "redemptionValue": 100,
+    "stock": -1
+  },
+  {
+    "id": "token-200",
+    "name": "200元 兑换码",
+    "description": "可充值到 token.minapp.xin 账户，抵扣 API 调用费用。面额 200 元，永久有效。",
+    "priceCents": 18500,
+    "redemptionValue": 200,
+    "stock": -1
+  },
+  {
+    "id": "token-500",
+    "name": "500元 兑换码",
+    "description": "可充值到 token.minapp.xin 账户，抵扣 API 调用费用。面额 500 元，永久有效。",
+    "priceCents": 45000,
+    "redemptionValue": 500,
+    "stock": -1
+  },
+  {
+    "id": "token-1000",
+    "name": "1000元 兑换码",
+    "description": "可充值到 token.minapp.xin 账户，抵扣 API 调用费用。面额 1000 元，永久有效。",
+    "priceCents": 85000,
+    "redemptionValue": 1000,
+    "stock": -1
+  }
+]

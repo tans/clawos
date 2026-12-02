@@ -76,7 +76,7 @@ export async function createOrder(params: CreateOrderParams): Promise<CreateOrde
  */
 export async function queryOrder(id?: string, outTradeNo?: string): Promise<OrderDetail | null> {
   try {
-    const query = id ? `id=${id}` : outTradeNo ? `outTradeNo=${outTradeNo}` : "";
+    const query = id ? `id=${encodeURIComponent(id)}` : outTradeNo ? `outTradeNo=${encodeURIComponent(outTradeNo)}` : "";
     const res = await fetch(`${ONEPAY_BASE}/api/query-order?${query}`);
 
     if (!res.ok) return null;
@@ -93,7 +93,7 @@ export async function queryOrder(id?: string, outTradeNo?: string): Promise<Orde
  */
 export async function checkPayment(id: string): Promise<{ status: boolean; redirectUrl?: string }> {
   try {
-    const res = await fetch(`${ONEPAY_BASE}/api/${id}/check`);
+    const res = await fetch(`${ONEPAY_BASE}/api/${encodeURIComponent(id)}/check`);
     if (!res.ok) return { status: false };
     return await res.json();
   } catch {

@@ -161,8 +161,8 @@ BUYTOKEN_PRODUCT_CREATE_RULES={"token-0.1":{"name":"0.1元 兑换码","rawQuota"
 docker exec 1Panel-openresty-IZie certbot --nginx -d buytoken.clawos.cc
 ```
 
-## buytoken.minapp.xin 商品目录
+## buytoken.minapp.xin 独立购买站
 
-目标站由目标服务器上的 OpenResty 提供商品目录。支付与发码通过 [Issue #115](https://github.com/tans/clawos/issues/115) 跟踪。
+目标服务器通过 OpenResty 转发到独立的 Bun 服务。应用部署在 `/data/buytoken-minapp/app`，systemd 单元和站点配置见 `buytoken/deploy/`。商品使用该目录中的 `minapp-products.json`。证书由目标服务器的 acme.sh 续期。
 
-在仓库根目录运行 `bun buytoken/deploy/build-catalog.ts <输出目录>`，从现网重新生成商品页和商品 API 文件。将输出目录内的文件部署到目标服务器的 `/opt/1panel/apps/openresty/openresty/www/sites/buytoken.minapp.xin/index/`。站点配置见 `buytoken/deploy/buytoken.minapp.xin.conf`。证书由目标服务器的 acme.sh 续期，使用 HTTP 验证。
+在仅 root 可读的 `/data/buytoken-minapp/service.env` 中配置 `NEWAPI_ACCESS_TOKEN`、`NEWAPI_USER_ID` 和 `BUYTOKEN_PRODUCT_CREATE_RULES`。开户商品均需配置对应的 `rawQuota`。新站只为本地已记录且通过 OnePay 确认金额的订单发码，分配记录保存在 `/var/lib/buytoken-minapp/orders.json`。
